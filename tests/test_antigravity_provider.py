@@ -60,8 +60,8 @@ def test_fetch_telemetry_reads_keyring_and_parses_models(monkeypatch, fixture):
 
     def fake_get(url, headers):
         assert headers["Authorization"] == "Bearer valid-tok"
-        assert "fetchQuotaStatus" in url
-        return fixture("antigravity", "fetch_quota_status.json")
+        assert "getUserQuotaSummary" in url
+        return fixture("antigravity", "remote_quota_summary.json")
 
     monkeypatch.setattr(agy_mod, "post_json", fake_post)
     monkeypatch.setattr(agy_mod, "get_json", fake_get)
@@ -73,23 +73,76 @@ def test_fetch_telemetry_reads_keyring_and_parses_models(monkeypatch, fixture):
         "claude",
         "claude_weekly",
     ]
+    assert tel.most_constrained().id == "gemini_weekly"
 
 
-def test_fetch_quota_status_failure_falls_back_to_legacy_summary(monkeypatch, fixture):
+def test_remote_summary_failure_falls_back_to_fetch_quota_status_then_legacy(monkeypatch, fixture):
     monkeypatch.setattr(agy_mod, "_read_keyring_secret", lambda **_kw: _keyring_blob("valid-tok"))
+    seen_urls: list[str] = []
 
     def fake_post(url, _headers, _body):
+        seen_urls.append(url)
         if "retrieveUserQuotaSummary" in url:
             return fixture("antigravity", "quota_summary.json")
         return fixture("antigravity", "available_models.json")
 
-    def fake_get(_url, _headers):
+    def fake_get(url, _headers):
+        seen_urls.append(url)
         raise HttpError(404, "not found")
 
     monkeypatch.setattr(agy_mod, "post_json", fake_post)
     monkeypatch.setattr(agy_mod, "get_json", fake_get)
     tel = AntigravityProvider().fetch_telemetry()
     assert [w.id for w in tel.windows] == ["gemini", "claude", "claude_weekly"]
+    assert any("getUserQuotaSummary" in u for u in seen_urls)
+    assert any("fetchQuotaStatus" in u for u in seen_urls)
+    assert any("retrieveUserQuotaSummary" in u for u in seen_urls)
+
+
+def test_empty_remote_summary_falls_back_to_fetch_quota_status(monkeypatch, fixture):
+    monkeypatch.setattr(agy_mod, "_read_keyring_secret", lambda **_kw: _keyring_blob("valid-tok"))
+
+    monkeypatch.setattr(
+        agy_mod,
+        "post_json",
+        lambda _url, _headers, _body: fixture("antigravity", "available_models.json"),
+    )
+
+    def fake_get(url, _headers):
+        if "getUserQuotaSummary" in url:
+            return {}
+        return fixture("antigravity", "fetch_quota_status.json")
+
+    monkeypatch.setattr(agy_mod, "get_json", fake_get)
+    tel = AntigravityProvider().fetch_telemetry()
+    assert [w.id for w in tel.windows] == [
+        "gemini",
+        "gemini_weekly",
+        "claude",
+        "claude_weekly",
+    ]
+
+
+def test_fetch_models_failure_still_succeeds_from_remote_summary(monkeypatch, fixture):
+    monkeypatch.setattr(agy_mod, "_read_keyring_secret", lambda **_kw: _keyring_blob("valid-tok"))
+
+    def fake_post(_url, _headers, _body):
+        raise HttpError(503, "unavailable")
+
+    monkeypatch.setattr(agy_mod, "post_json", fake_post)
+    monkeypatch.setattr(
+        agy_mod,
+        "get_json",
+        lambda _url, _headers: fixture("antigravity", "remote_quota_summary.json"),
+    )
+    tel = AntigravityProvider().fetch_telemetry()
+    assert [w.id for w in tel.windows] == [
+        "gemini",
+        "gemini_weekly",
+        "claude",
+        "claude_weekly",
+    ]
+    assert tel.most_constrained().id == "gemini_weekly"
 
 
 def test_expired_token_refreshes_via_agy_models(monkeypatch, fixture):
@@ -117,7 +170,7 @@ def test_expired_token_refreshes_via_agy_models(monkeypatch, fixture):
         agy_mod,
         "get_json",
         lambda _url, headers: (
-            fixture("antigravity", "fetch_quota_status.json")
+            fixture("antigravity", "remote_quota_summary.json")
             if headers["Authorization"] == "Bearer fresh-tok"
             else (_ for _ in ()).throw(AssertionError("expected refreshed token"))
         ),
@@ -125,7 +178,7 @@ def test_expired_token_refreshes_via_agy_models(monkeypatch, fixture):
 
     tel = AntigravityProvider().fetch_telemetry()
     assert state["refreshes"] == 1
-    assert tel.most_constrained().id == "claude_weekly"
+    assert tel.most_constrained().id == "gemini_weekly"
 
 
 def test_401_triggers_single_refresh_and_retry(monkeypatch, fixture):
@@ -148,7 +201,7 @@ def test_401_triggers_single_refresh_and_retry(monkeypatch, fixture):
     def fake_get(_url, headers):
         state["calls"] += 1
         assert headers["Authorization"] == "Bearer new-tok"
-        return fixture("antigravity", "fetch_quota_status.json")
+        return fixture("antigravity", "remote_quota_summary.json")
 
     monkeypatch.setattr(agy_mod, "post_json", fake_post)
     monkeypatch.setattr(agy_mod, "get_json", fake_get)

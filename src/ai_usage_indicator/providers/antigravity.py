@@ -4,8 +4,9 @@ Reads the OAuth access token that ``agy`` stores in the desktop Secret Service k
 (``service=gemini``, ``username=antigravity``) and calls:
 
 * Cloud Code Assist ``fetchAvailableModels`` for per-pool 5-hour model quotas.
-* ``aicode.googleapis.com/v1alpha:fetchQuotaStatus`` (falling back to Cloud Code Assist
-  ``retrieveUserQuotaSummary``) for weekly Gemini and Claude/GPT quota buckets.
+* ``aicode.googleapis.com/v1alpha/remote:getUserQuotaSummary`` (falling back to
+  ``v1alpha:fetchQuotaStatus`` and Cloud Code Assist ``retrieveUserQuotaSummary``)
+  for weekly and 5-hour Gemini and Claude/GPT quota buckets.
 
 Credentials are never written or copied by this adapter. When the access token is expired
 (or an endpoint returns 401), we run ``agy models`` headlessly so the CLI performs its
@@ -25,11 +26,16 @@ from pathlib import Path
 from ai_usage_indicator.net import HttpError, get_json, post_json
 from ai_usage_indicator.providers.base import Provider, ProviderError
 from ai_usage_indicator.telemetry import Telemetry, TelemetryValidationError, parse_iso_datetime
-from ai_usage_indicator.telemetry_parsers import snapshot_from_antigravity_models
+from ai_usage_indicator.telemetry_parsers import (
+    _antigravity_summary_groups,
+    snapshot_from_antigravity_models,
+)
 
 DEFAULT_USAGE_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
-DEFAULT_SUMMARY_URL = "https://aicode.googleapis.com/v1alpha:fetchQuotaStatus"
+DEFAULT_SUMMARY_URL = "https://aicode.googleapis.com/v1alpha/remote:getUserQuotaSummary"
+FETCH_QUOTA_STATUS_URL = "https://aicode.googleapis.com/v1alpha:fetchQuotaStatus"
 LEGACY_SUMMARY_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+FALLBACK_SUMMARY_URLS = (FETCH_QUOTA_STATUS_URL, LEGACY_SUMMARY_URL)
 DEFAULT_KEYRING_SERVICE = "gemini"
 DEFAULT_KEYRING_USERNAME = "antigravity"
 DEFAULT_COMMAND = "agy"
@@ -243,25 +249,46 @@ class AntigravityProvider(Provider):
             return self._get_with_auth(url)
         return self._post_with_auth(url)
 
-    def _fetch_quota_summary(self) -> dict | None:
-        """Best-effort fetch of weekly quota buckets from ``fetchQuotaStatus`` (or legacy fallback)."""
+    def _summary_candidate_urls(self) -> list[str]:
         if not self._summary_url:
-            return None
-        try:
-            return self._fetch_summary_url(self._summary_url)
-        except (ProviderError, OSError, ValueError):
-            if self._summary_url_configured or self._summary_url == LEGACY_SUMMARY_URL:
-                return None
-        try:
-            return self._post_with_auth(LEGACY_SUMMARY_URL)
-        except (ProviderError, OSError, ValueError):
-            return None
+            return []
+        if self._summary_url_configured:
+            return [self._summary_url]
+        urls = [self._summary_url]
+        for fallback in FALLBACK_SUMMARY_URLS:
+            if fallback not in urls:
+                urls.append(fallback)
+        return urls
+
+    def _fetch_quota_summary(self) -> dict | None:
+        """Best-effort fetch of quota summary buckets with ordered fallbacks."""
+        fallback_payload: dict | None = None
+        for url in self._summary_candidate_urls():
+            try:
+                data = self._fetch_summary_url(url)
+            except (ProviderError, OSError, ValueError):
+                continue
+            if isinstance(data, dict) and _antigravity_summary_groups(data):
+                return data
+            if isinstance(data, dict) and fallback_payload is None:
+                fallback_payload = data
+        return fallback_payload
 
     def fetch_telemetry(self) -> Telemetry:
         # Re-read each cycle so a background `agy` token refresh is picked up.
         self.authenticate()
-        data = self._fetch_models()
+        models_error: Exception | None = None
+        try:
+            data: dict | None = self._fetch_models()
+        except (ProviderError, OSError, ValueError) as exc:
+            data = None
+            models_error = exc
         summary = self._fetch_quota_summary()
+        if data is None:
+            if summary is None:
+                assert models_error is not None
+                raise models_error
+            data = {"models": {}}
         return snapshot_from_antigravity_models(
             data,
             summary=summary,

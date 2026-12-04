@@ -88,6 +88,98 @@ def test_includes_gemini_and_claude_weekly_from_fetch_quota_status(fixture):
     assert tel.most_constrained().id == "claude_weekly"
 
 
+def test_parses_remote_get_user_quota_summary_and_reconciles_5h(fixture):
+    tel = snapshot_from_antigravity_models(
+        fixture("antigravity", "available_models.json"),
+        summary=fixture("antigravity", "remote_quota_summary.json"),
+        observed_at=OBSERVED,
+    )
+    assert [w.id for w in tel.windows] == [
+        "gemini",
+        "gemini_weekly",
+        "claude",
+        "claude_weekly",
+    ]
+    by_id = {w.id: w for w in tel.windows}
+    # Summary reports higher 5h usage (16%) than available_models (4.4%), so summary wins.
+    assert by_id["gemini"].used_fraction == pytest.approx(0.16)
+    assert by_id["gemini"].resets_at == datetime(2026, 12, 4, 17, 39, 28, tzinfo=timezone.utc)
+    assert by_id["gemini_weekly"].used_fraction == pytest.approx(0.32)
+    assert by_id["gemini_weekly"].resets_at == datetime(
+        2026, 12, 8, 7, 47, 38, tzinfo=timezone.utc
+    )
+    assert by_id["claude"].used_fraction == 0.0
+    assert by_id["claude_weekly"].used_fraction == 0.0
+    assert by_id["claude_weekly"].resets_at is None
+    assert tel.most_constrained().id == "gemini_weekly"
+
+
+def test_remote_summary_alone_populates_both_5h_and_weekly(fixture):
+    tel = snapshot_from_antigravity_models(
+        {"models": {}},
+        summary=fixture("antigravity", "remote_quota_summary.json"),
+        observed_at=OBSERVED,
+    )
+    assert [w.id for w in tel.windows] == [
+        "gemini",
+        "gemini_weekly",
+        "claude",
+        "claude_weekly",
+    ]
+    assert tel.most_constrained().id == "gemini_weekly"
+
+
+def test_ignores_disabled_buckets_and_epoch_zero_reset_times():
+    summary = {
+        "summary": {
+            "response": {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "bucketId": "gemini-weekly",
+                                "window": "weekly",
+                                "remainingFraction": 0.7,
+                                "resetTime": "2026-12-08T07:47:38Z",
+                            },
+                            {
+                                "bucketId": "gemini-5h",
+                                "window": "5h",
+                                "remainingFraction": 0.5,
+                                "disabled": True,
+                            },
+                        ],
+                    },
+                    {
+                        "displayName": "Claude and GPT models",
+                        "buckets": [
+                            {
+                                "bucketId": "3p-weekly",
+                                "window": "weekly",
+                                "remainingFraction": 1,
+                                "resetTime": "1970-01-01T00:00:00Z",
+                            },
+                            {
+                                "bucketId": "3p-5h",
+                                "window": "5h",
+                                "resetTime": "1970-01-01T00:00:00Z",
+                            },
+                        ],
+                    },
+                ]
+            }
+        }
+    }
+    tel = snapshot_from_antigravity_models(
+        {"models": {}}, summary=summary, observed_at=OBSERVED
+    )
+    assert [w.id for w in tel.windows] == ["gemini_weekly", "claude_weekly"]
+    assert tel.windows[0].used_fraction == pytest.approx(0.3)
+    assert tel.windows[1].used_fraction == 0.0
+    assert tel.windows[1].resets_at is None
+
+
 def test_preserves_distinct_pools_and_proto3_omitted_zero(fixture):
     tel = parse(fixture, "split_pools.json")
     by_id = {w.id: w for w in tel.windows}

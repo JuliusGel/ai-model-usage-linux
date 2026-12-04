@@ -495,7 +495,11 @@ def _antigravity_quota_fields(
     """Extract ``(used_fraction, resets_at)`` from a quota dict, or ``None`` to skip."""
     has_remaining = "remainingFraction" in quota and quota["remainingFraction"] is not None
     reset_raw = quota.get("resetTime")
-    if not has_remaining and reset_raw is None:
+    resets_at = None if reset_raw is None else parse_iso_datetime(reset_raw)
+    if resets_at is not None and resets_at.timestamp() <= 0:
+        # Unset proto timestamps serialize as Unix epoch 0 (1970-01-01T00:00:00Z).
+        resets_at = None
+    if not has_remaining and resets_at is None:
         return None
 
     if has_remaining:
@@ -511,10 +515,9 @@ def _antigravity_quota_fields(
             )
         used_fraction = 1.0 - rem_f
     else:
-        # proto3 omits 0.0 floats; a resetTime with no remainingFraction means exhausted.
+        # proto3 omits 0.0 floats; a real resetTime with no remainingFraction means exhausted.
         used_fraction = 1.0
 
-    resets_at = None if reset_raw is None else parse_iso_datetime(reset_raw)
     return used_fraction, resets_at
 
 
@@ -555,18 +558,23 @@ def _antigravity_summary_groups(summary: dict) -> list:
     return []
 
 
-def _antigravity_summary_windows(summary: dict) -> list[QuotaWindow]:
-    """Parse weekly quota buckets from ``fetchQuotaStatus`` or ``retrieveUserQuotaSummary``."""
+def _antigravity_summary_buckets(
+    summary: dict,
+) -> tuple[list[tuple[str, str, tuple[float, datetime | None]]], list[QuotaWindow]]:
+    """Parse 5-hour and weekly quota buckets from ``getUserQuotaSummary``, ``fetchQuotaStatus``,
+    or ``retrieveUserQuotaSummary``."""
     if not isinstance(summary, dict):
         raise TelemetryValidationError(
             f"antigravity summary payload must be an object, got {summary!r}"
         )
     groups = _antigravity_summary_groups(summary)
     if not groups:
-        return []
+        return [], []
 
-    extra: list[QuotaWindow] = []
-    seen_ids: set[str] = set()
+    five_hour: list[tuple[str, str, tuple[float, datetime | None]]] = []
+    weekly: list[QuotaWindow] = []
+    seen_5h: set[str] = set()
+    seen_weekly: set[str] = set()
     for group in groups:
         if not isinstance(group, dict):
             continue
@@ -574,14 +582,20 @@ def _antigravity_summary_windows(summary: dict) -> list[QuotaWindow]:
         if not isinstance(buckets, list):
             continue
         for bucket in buckets:
-            if not isinstance(bucket, dict):
+            if not isinstance(bucket, dict) or bucket.get("disabled") is True:
                 continue
             bucket_id = str(bucket.get("bucketId") or "")
             window_kind = str(
                 bucket.get("window") or bucket.get("refreshWindowLabel") or ""
             ).lower()
             is_weekly = "week" in window_kind or "week" in bucket_id.lower()
-            if not is_weekly:
+            is_5h = (
+                "5h" in window_kind
+                or "five" in window_kind
+                or bucket_id.lower().endswith("-5h")
+                or bucket_id.lower().endswith("_5h")
+            )
+            if not is_weekly and not is_5h:
                 continue
             parsed = _antigravity_quota_fields(
                 bucket, label=f"summary.{bucket_id or 'bucket'}"
@@ -589,20 +603,68 @@ def _antigravity_summary_windows(summary: dict) -> list[QuotaWindow]:
             if parsed is None:
                 continue
             prefix, group_label = _antigravity_group_identity(group, bucket_id)
-            win_id = f"{prefix}_weekly"
-            if win_id in seen_ids:
-                continue
-            seen_ids.add(win_id)
-            extra.append(
-                QuotaWindow.from_used_fraction(
-                    id=win_id,
-                    name=f"{group_label} wk",
-                    used_fraction=parsed[0],
-                    duration_seconds=_ANTIGRAVITY_SEVEN_DAY_SECONDS,
-                    resets_at=parsed[1],
+            if is_weekly:
+                win_id = f"{prefix}_weekly"
+                if win_id in seen_weekly:
+                    continue
+                seen_weekly.add(win_id)
+                weekly.append(
+                    QuotaWindow.from_used_fraction(
+                        id=win_id,
+                        name=f"{group_label} wk",
+                        used_fraction=parsed[0],
+                        duration_seconds=_ANTIGRAVITY_SEVEN_DAY_SECONDS,
+                        resets_at=parsed[1],
+                    )
                 )
+            elif is_5h:
+                if prefix in seen_5h:
+                    continue
+                seen_5h.add(prefix)
+                five_hour.append((prefix, group_label, parsed))
+    return five_hour, weekly
+
+
+def _merge_summary_five_hour(
+    windows: list[QuotaWindow],
+    summary_5h: list[tuple[str, str, tuple[float, datetime | None]]],
+) -> list[QuotaWindow]:
+    """Reconcile summary 5-hour buckets into model-derived 5-hour windows.
+
+    Takes the more-constrained reading when the summary reports higher 5-hour usage for a
+    collapsed family (e.g. if ``fetchAvailableModels`` omits newer Gemini 4 models), fills in
+    any missing family, and leaves split per-tier pools untouched.
+    """
+    result = list(windows)
+    for prefix, group_label, parsed in summary_5h:
+        exact_idx = next((i for i, w in enumerate(result) if w.id == prefix), None)
+        if exact_idx is not None:
+            existing = result[exact_idx]
+            if parsed[0] > existing.used_fraction:
+                result[exact_idx] = QuotaWindow.from_used_fraction(
+                    id=existing.id,
+                    name=existing.name,
+                    used_fraction=parsed[0],
+                    duration_seconds=existing.duration_seconds or _ANTIGRAVITY_FIVE_HOUR_SECONDS,
+                    resets_at=parsed[1] if parsed[1] is not None else existing.resets_at,
+                )
+            continue
+        has_split = any(
+            w.id.startswith(f"{prefix}_") and not w.id.endswith("_weekly")
+            for w in result
+        )
+        if has_split:
+            continue
+        result.append(
+            QuotaWindow.from_used_fraction(
+                id=prefix,
+                name=f"{group_label} 5-hour",
+                used_fraction=parsed[0],
+                duration_seconds=_ANTIGRAVITY_FIVE_HOUR_SECONDS,
+                resets_at=parsed[1],
             )
-    return extra
+        )
+    return result
 
 
 def _insert_summary_windows(
@@ -727,7 +789,9 @@ def snapshot_from_antigravity_models(
         )
 
     if summary is not None:
-        windows = _insert_summary_windows(windows, _antigravity_summary_windows(summary))
+        summary_5h, summary_weekly = _antigravity_summary_buckets(summary)
+        windows = _merge_summary_five_hour(windows, summary_5h)
+        windows = _insert_summary_windows(windows, summary_weekly)
 
     if not windows:
         raise TelemetryValidationError("antigravity payload had no recognized quota windows")
