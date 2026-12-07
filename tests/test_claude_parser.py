@@ -55,6 +55,44 @@ def test_model_specific_weekly_window(fixture):
     assert tel.most_constrained().id == "seven_day_opus"
 
 
+def test_fable_scoped_weekly_window_from_limits_list(fixture):
+    tel = parse(fixture, "with_fable_scoped_weekly.json")
+    by_id = {w.id: w for w in tel.windows}
+    assert set(by_id) == {"five_hour", "seven_day", "seven_day_fable"}
+
+    fable = by_id["seven_day_fable"]
+    assert fable.name == "7-day (fable)"
+    assert fable.used_fraction == 0.76
+    assert fable.duration_seconds == 7 * 86400
+    assert fable.resets_at == datetime(2026, 12, 8, 13, 59, 59, 861629, tzinfo=timezone.utc)
+    assert tel.most_constrained().id == "seven_day_fable"
+
+
+def test_fable_shows_in_state_label(fixture):
+    from ai_usage_indicator.usage import usage_from_telemetry
+
+    record = usage_from_telemetry(parse(fixture, "with_fable_scoped_weekly.json"))
+    assert record.label == "5h 12% · wk 63% · fable 76%"
+    assert record.percent == 76
+
+
+def test_scoped_limit_does_not_duplicate_legacy_key_and_skips_malformed():
+    raw = {
+        "seven_day": {"utilization": 10, "resets_at": None},
+        "seven_day_opus": {"utilization": 20, "resets_at": None},
+        "limits": [
+            {"kind": "weekly_scoped", "percent": 99, "scope": {"model": {"display_name": "Opus"}}},
+            {"kind": "weekly_scoped", "percent": "x", "scope": {"model": {"display_name": "Fable"}}},
+            {"kind": "weekly_scoped", "percent": 5, "scope": None},
+            "junk",
+        ],
+    }
+    tel = snapshot_from_claude_usage(raw, observed_at=OBSERVED)
+    by_id = {w.id: w for w in tel.windows}
+    assert set(by_id) == {"seven_day", "seven_day_opus"}
+    assert by_id["seven_day_opus"].used_fraction == 0.20
+
+
 def test_round_trips_through_envelope(fixture):
     from ai_usage_indicator.telemetry import Telemetry
 

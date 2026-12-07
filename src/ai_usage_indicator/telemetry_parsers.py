@@ -16,6 +16,7 @@ out of range, a non-numeric reset time) raises
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 from ai_usage_indicator.telemetry import (
@@ -61,6 +62,48 @@ def _claude_window(win_id: str, name: str, duration_seconds: int, raw: dict) -> 
     )
 
 
+def _claude_scoped_weekly_windows(raw: dict, *, taken: set[str]) -> list[QuotaWindow]:
+    """Model-scoped weekly limits from the newer ``limits`` list (e.g. Fable).
+
+    Newer models have no ``seven_day_<model>`` key; they appear only as a
+    ``kind == "weekly_scoped"`` entry carrying ``scope.model.display_name``. Each becomes a
+    ``seven_day_<model>`` window, same as the legacy keys. The list is undocumented and
+    optional, so a malformed entry is skipped rather than failing the whole snapshot.
+    """
+    limits = raw.get("limits")
+    if not isinstance(limits, list):
+        return []
+
+    windows: list[QuotaWindow] = []
+    seen = set(taken)
+    for entry in limits:
+        if not isinstance(entry, dict) or entry.get("kind") != "weekly_scoped":
+            continue
+        scope = entry.get("scope")
+        model = scope.get("model") if isinstance(scope, dict) else None
+        if not isinstance(model, dict):
+            continue
+        label = model.get("display_name") or model.get("id")
+        if not isinstance(label, str):
+            continue
+        slug = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+        win_id = f"{_CLAUDE_MODEL_WEEKLY_PREFIX}{slug}"
+        if not slug or win_id in seen or entry.get("percent") is None:
+            continue
+        try:
+            window = _claude_window(
+                win_id,
+                f"7-day ({slug})",
+                _CLAUDE_SEVEN_DAY_SECONDS,
+                {"utilization": entry.get("percent"), "resets_at": entry.get("resets_at")},
+            )
+        except TelemetryValidationError:
+            continue
+        seen.add(win_id)
+        windows.append(window)
+    return windows
+
+
 def snapshot_from_claude_usage(
     raw: dict,
     *,
@@ -71,7 +114,8 @@ def snapshot_from_claude_usage(
     """Parse the Anthropic ``/api/oauth/usage`` payload into a snapshot.
 
     Preserves the ``five_hour`` and ``seven_day`` windows plus any optional model-specific
-    weekly windows (``seven_day_<model>``), each with its own stable id.
+    weekly windows (``seven_day_<model>``), each with its own stable id. Model limits come
+    from the legacy top-level keys and from ``limits[]`` ``weekly_scoped`` entries (Fable).
     """
     if not isinstance(raw, dict):
         raise TelemetryValidationError(f"claude usage payload must be an object, got {raw!r}")
@@ -93,6 +137,8 @@ def snapshot_from_claude_usage(
         windows.append(
             _claude_window(key, f"7-day ({model})", _CLAUDE_SEVEN_DAY_SECONDS, block)
         )
+
+    windows.extend(_claude_scoped_weekly_windows(raw, taken={w.id for w in windows}))
 
     if not windows:
         raise TelemetryValidationError("claude usage payload had no recognized windows")
