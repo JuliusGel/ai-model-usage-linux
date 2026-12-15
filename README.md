@@ -64,10 +64,12 @@ the left of the bar's right section. No relogin needed. Afterwards:
 omarchy bar move matom.ai-usage --section center     # place it elsewhere
 omarchy bar set matom.ai-usage showMeters false       # icon + percent only
 omarchy bar set matom.ai-usage brandColors true --json
-omarchy-shell matom.ai-usage refresh                  # IPC: open | close | toggle | refresh
+omarchy bar set matom.ai-usage hiddenPlans grok       # hide a plan in this bar only
+omarchy-shell matom.ai-usage refresh                  # IPC: open | close | toggle | manage | refresh
 ```
 
-Left-click opens the details panel; right/middle-click refreshes. The widget dims when
+Left-click opens the details panel (use **Manage plans** or press `m` to add/remove plans
+and change the refresh interval); right/middle-click refreshes. The widget dims when
 `state.json` is older than `staleAfterSec` (default 900). Omarchy hot-reloads a plugin when
 its files change, but the QML engine can keep serving cached components; if an edited
 `Panel.qml` doesn't show up, run `omarchy restart shell`.
@@ -120,12 +122,31 @@ inside the Python API.
 
 ## Configuration
 
-First run writes `~/.config/ai-usage-indicator/config.toml` (perms `0600`). Edit it to change
-the refresh interval or add/remove providers. Supported `type`s: `claude`, `codex`, `grok`, `antigravity`, `mock`.
+First run writes `~/.config/ai-usage-indicator/config.toml` (perms `0600`). You can add or
+remove plans in three ways — all edit `config.toml` and are picked up live by the running
+service without restarting it:
+
+- **Omarchy bar panel:** click the widget → **Manage plans** (or press `m`) to remove active
+  plans, add built-in or custom plans, and set the refresh interval. Use the widget's
+  `hiddenPlans` setting if you only want to hide a plan from one bar while keeping it polled.
+- **GNOME top-bar extension:** open the popup → **Manage plans** to toggle built-in plans,
+  or **Preferences…** (also in GNOME Extensions) to edit plan names, custom IDs, provider
+  options (including Grok team management keys), and the refresh interval.
+- **CLI or manual edit:** supported `type`s are `claude`, `codex`, `grok`, `antigravity`,
+  `mock`:
+
+```bash
+ai-usage-indicator plans list
+ai-usage-indicator plans remove grok
+ai-usage-indicator plans add grok
+ai-usage-indicator plans add claude --id claude-work --name "Claude Work" --option credentials_path=~/.claude-work/.credentials.json
+ai-usage-indicator plans set-refresh 120
+```
 
 `refresh_seconds` defaults to `300`, with a floor of 30 so a mistyped value can't hammer the
-provider endpoints. Each `[[providers]]` block needs an `id` (also the icon filename) and a
-`type`; a failing provider shows an error row rather than taking the others down.
+provider endpoints. Each `[[providers]]` block needs an `id` (also the icon filename; custom
+IDs fall back to their `type` icon) and a `type`; a failing provider shows an error row
+rather than taking the others down.
 
 ### Grok team accounts
 

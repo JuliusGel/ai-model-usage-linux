@@ -19,14 +19,18 @@
     "defaultSection": "right",
     "defaults": {
       "statePath": "",
+      "cliCommand": "",
       "refreshCommand": "",
+      "hiddenPlans": "",
       "showMeters": true,
       "brandColors": false,
       "staleAfterSec": 900
     },
     "schema": [
       { "key": "statePath", "type": "path", "label": "state.json path", "defaultValue": "", "description": "Blank reads $XDG_CACHE_HOME/ai-usage-indicator/state.json." },
-      { "key": "refreshCommand", "type": "string", "label": "Refresh command", "defaultValue": "", "description": "Blank runs ~/.local/bin/ai-usage-indicator --once." },
+      { "key": "cliCommand", "type": "path", "label": "Backend CLI path", "defaultValue": "", "description": "Blank runs ~/.local/bin/ai-usage-indicator for refreshing and adding/removing plans." },
+      { "key": "refreshCommand", "type": "string", "label": "Refresh command override", "defaultValue": "", "description": "Optional full command for Refresh now. Blank runs the backend CLI with --once." },
+      { "key": "hiddenPlans", "type": "string", "label": "Hidden plan IDs", "defaultValue": "", "description": "Comma-separated plan IDs to hide from this bar widget (e.g. grok,mock). To stop polling or add plans, use Manage plans in the panel." },
       { "key": "showMeters", "type": "boolean", "label": "Show meters in the bar", "defaultValue": true },
       { "key": "brandColors", "type": "boolean", "label": "Brand-colored provider icons", "defaultValue": false, "description": "Off tints the icons with the theme foreground, like the rest of the bar." },
       { "key": "staleAfterSec", "type": "integer", "label": "Dim the widget when data is older than (seconds)", "min": 60, "max": 86400, "step": 60, "defaultValue": 900 }

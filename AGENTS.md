@@ -70,15 +70,16 @@ tests/                           pytest; pyproject sets pythonpath/testpaths, so
   test_*_provider.py             Adapter behaviour (auth refresh, CLI lookup, fallbacks).
 
 gnome-extension/ai-usage-indicator@matom.ai/
-  extension.js                   Panel widget + popup. Reads state.json, renders bars.
+  extension.js                   Panel widget + popup (including Manage plans submenu). Reads state.json + plans.json.
+  prefs.js                       GTK4/Libadwaita Preferences UI for adding/editing/removing plans via `ai-usage-indicator plans`.
   metadata.json                  UUID, shell-version (48–50), version.
   stylesheet.css                 Bar / pressure-color styling.
-  icons/<id>.svg                 One SVG per provider id — matched to the config `id`, not the
-                                 type, so a provider with id = "xai" needs icons/xai.svg.
+  icons/<id>.svg                 One SVG per provider id — matched to the config `id` first,
+                                 falling back to `type` for custom IDs (e.g. `xai` still uses icons/xai.svg).
 
 omarchy-plugin/matom.ai-usage/
-  manifest.json                  Omarchy plugin manifest (bar-widget; settings schema).
-  Panel.qml                      Bar chips + details panel. Reads state.json via FileView.
+  manifest.json                  Omarchy plugin manifest (bar-widget; settings schema including hiddenPlans/cliCommand).
+  Panel.qml                      Bar chips + details & Manage plans views. Reads state.json + plans.json via FileView.
   assets/<id>.svg                Copies of the extension's icons — Omarchy rejects symlinks
                                  in a plugin folder, so keep both sets in sync.
 

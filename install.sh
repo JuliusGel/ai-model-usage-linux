@@ -30,7 +30,8 @@ mkdir -p "$HOME/.config/systemd/user"
 systemctl --user disable ai-usage-indicator.service >/dev/null 2>&1 || true
 cp "$REPO/packaging/ai-usage-indicator.service" "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
-systemctl --user enable --now ai-usage-indicator.service
+systemctl --user enable ai-usage-indicator.service
+systemctl --user restart ai-usage-indicator.service
 echo "    service: $(systemctl --user is-active ai-usage-indicator.service)"
 
 if command -v omarchy-shell >/dev/null 2>&1; then
