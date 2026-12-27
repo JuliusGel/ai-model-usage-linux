@@ -18,3 +18,9 @@ def load_fixture(*parts: str) -> dict:
 @pytest.fixture
 def fixture():
     return load_fixture
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cache_dir(tmp_path, monkeypatch):
+    """Keep provider payload caches out of the real ``~/.cache`` during tests."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
