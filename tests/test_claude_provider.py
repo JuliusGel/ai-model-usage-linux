@@ -79,3 +79,78 @@ def test_429_without_usable_cache_is_a_clear_error(provider, monkeypatch):
     monkeypatch.setattr(claude_mod, "get_json", _rate_limited)
     with pytest.raises(ProviderError, match="rate limited"):
         provider.fetch_telemetry()
+
+
+def _write_creds(path, token, expires_in, login_expires_in=86400):
+    now = time.time()
+    path.write_text(
+        json.dumps(
+            {
+                "claudeAiOauth": {
+                    "accessToken": token,
+                    "expiresAt": (now + expires_in) * 1000,
+                    "refreshTokenExpiresAt": (now + login_expires_in) * 1000,
+                }
+            }
+        )
+    )
+
+
+def _fake_cli(tmp_path, body=""):
+    cli = tmp_path / "bin" / "claude"
+    cli.parent.mkdir()
+    cli.write_text(f"#!/bin/sh\nenv > '{tmp_path}/env'\n{body}\n")
+    cli.chmod(0o755)
+    return cli
+
+
+def test_expired_token_is_renewed_by_the_cli(provider, tmp_path, monkeypatch):
+    fresh = tmp_path / "fresh.json"
+    _write_creds(fresh, "new", 3600)
+    _write_creds(provider._cred_path, "old", -10)
+    provider._command = str(_fake_cli(tmp_path, f"cp '{fresh}' '{provider._cred_path}'"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "other")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+    seen = []
+    monkeypatch.setattr(
+        claude_mod, "get_json", lambda u, h: seen.append(h["Authorization"]) or PAYLOAD
+    )
+
+    provider.fetch_telemetry()
+
+    assert seen == ["Bearer new"]
+    env = (tmp_path / "env").read_text().splitlines()
+    assert f"CLAUDE_CONFIG_DIR={tmp_path}" in env
+    assert not any(line.startswith("ANTHROPIC_API_KEY=") for line in env)
+
+
+def test_failed_renewal_is_a_clear_error(provider, tmp_path):
+    _write_creds(provider._cred_path, "old", -10)
+    provider._command = str(_fake_cli(tmp_path))
+    with pytest.raises(ProviderError, match="could not refresh"):
+        provider.fetch_telemetry()
+
+
+def test_expired_login_does_not_start_the_cli(provider, tmp_path):
+    _write_creds(provider._cred_path, "old", -10, login_expires_in=-5)
+    provider._command = str(_fake_cli(tmp_path))
+    with pytest.raises(ProviderError, match="login expired"):
+        provider.fetch_telemetry()
+    assert not (tmp_path / "env").exists()
+
+
+def test_default_account_leaves_config_dir_unset(tmp_path, monkeypatch):
+    monkeypatch.setattr(claude_mod, "DEFAULT_CREDENTIALS", tmp_path / ".credentials.json")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+    claude_mod._invoke_claude_refresh(str(_fake_cli(tmp_path)), tmp_path, 10)
+    assert "CLAUDE_CONFIG_DIR=" not in (tmp_path / "env").read_text()
+
+
+def test_omarchy_account_wrapper_is_skipped(tmp_path, monkeypatch):
+    wrapper = tmp_path / "omarchy" / "agent-accounts" / "bin" / "claude"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/bin/sh\n")
+    wrapper.chmod(0o755)
+    real = _fake_cli(tmp_path)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}:{real.parent}")
+    assert claude_mod.resolve_claude_command("claude") == str(real)

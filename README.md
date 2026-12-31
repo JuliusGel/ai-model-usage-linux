@@ -93,7 +93,10 @@ when systemd starts it before your shell's PATH exists. Set `command` on the cod
 block to override.
 
 Claude Code and Codex remain responsible for authentication; this project only reads the
-tokens those CLIs already store. Grok is the exception twice over: an expired access token
+tokens those CLIs already store. When the Claude token has expired (typically after the
+computer was off overnight), the service runs `claude -p "/usage"` in the background so Claude
+Code renews it; that makes no model call and uses none of your plan. Set `command` on the
+claude provider block if the CLI is somewhere unusual. Grok is the exception twice over: an expired access token
 is refreshed the same way starting `grok` is (no re-login), and **team** accounts need an
 xAI management key of their own (see [Grok team accounts](#grok-team-accounts)). Parsing is
 defensive and any provider failure is isolated rather than crashing the collection.

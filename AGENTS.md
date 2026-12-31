@@ -53,6 +53,7 @@ src/ai_usage_indicator/          Python backend (stdlib only: urllib, tomllib)
                                  failure-isolating safe_fetch_telemetry() / safe_fetch().
     __init__.py                  Registry: build_provider() maps config `type` → class.
     claude.py                    Claude: ~/.claude/.credentials.json, 5h + weekly windows.
+                                 Expired token: runs the CLI headlessly to renew it.
     codex.py                     Codex: spawns `codex app-server`; primary/secondary windows.
                                  Resolves the CLI without trusting PATH (see Gotchas).
     grok.py                      Grok: ~/.grok/auth.json, SuperGrok weekly pool; OIDC refresh.
@@ -163,7 +164,9 @@ Install / enable: `./install.sh`, then **relogin** + `gnome-extensions enable ai
 - **Adapters do not copy credentials, and Claude/Codex never write them.** Grok is the
   exception: an expired access token is refreshed the same way starting `grok` is
   (`grok models`, then OIDC fallback into `~/.grok/auth.json`). A re-login is not
-  required. `auto_refresh` is retained only so old configs still parse.
+  required. Claude is renewed by running `claude -p "/usage"` (no model call; `claude auth
+  status` does *not* renew) and re-reading the file. Don't set `CLAUDE_CONFIG_DIR` for the
+  default account: it makes the CLI create a second `~/.claude/.claude.json`. `auto_refresh` is retained only so old configs still parse.
 - Provider endpoints are **undocumented** — parse defensively and note assumptions. The xAI
   Management API is the exception (docs.x.ai); its money fields are integer **cents**, often
   string-encoded, while the usage analytics endpoint returns plain USD floats.
@@ -173,8 +176,9 @@ Install / enable: `./install.sh`, then **relogin** + `gnome-extensions enable ai
 - **Never resolve a provider CLI by bare name and trust PATH.** The systemd user service
   reaches `default.target` ~14 s before gnome-session imports the login shell's PATH, so a
   service started at boot has no nvm/bun/volta bin dirs — `codex` then fails with a bare
-  `[Errno 2] No such file or directory` for the process's whole life. Both CLI-spawning
-  adapters resolve their own binary (`resolve_codex_command`, `_resolve_grok_command`), and
+  `[Errno 2] No such file or directory` for the process's whole life. The CLI-spawning
+  adapters resolve their own binary (`resolve_codex_command`, `resolve_claude_command`,
+  `_resolve_grok_command`), and
   the unit is ordered `After=/PartOf=/WantedBy=graphical-session.target`. A Node-script CLI
   also needs its own bin dir prepended to the child's PATH, or the `#!/usr/bin/env node`
   shebang fails the same way.
